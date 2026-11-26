@@ -1,0 +1,85 @@
+import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
+
+model_id = "Qwen/Qwen3.8-27B"
+
+bnb = BitsAndBytesConfig(
+    load_in_4bit=True,
+    bnb_4bit_quant_type="nf4",
+    bnb_4bit_compute_dtype=torch.bfloat16,  
+    bnb_4bit_use_double_quant=True,
+)
+tokenizer = AutoTokenizer.from_pretrained(model_id)
+model = AutoModelForCausalLM.from_pretrained(
+    model_id, quantization_config=bnb, device_map="cuda:0"
+)
+model.eval()
+
+all_together = open('/Users/bub/UCSC/Neuron-Explanations/beyond-algorithms-llms-CoEx/50_pairs_all.txt').read().strip()
+
+hand_holding = """You are explaining a neuron. You get sentence pairs (premise, hypothesis) and, for each pair, whether the neuron fires (1) or not (0). Write ONE formula that is true on the pairs where the neuron fires and false on the others.
+
+INPUT FORMAT
+Each line is: <fires> | <premise> | <hypothesis>
+
+CONCEPTS (the only building blocks you may use)
+  pre:tok:WORD   true if WORD appears in the premise
+  hyp:tok:WORD   true if WORD appears in the hypothesis
+WORD must be a lowercase word copied exactly from the sentences you were given. Do not invent words, add plurals, or change spelling.
+
+OPERATORS
+  (X AND Y)   true when both are true
+  (X OR Y)    true when at least one is true
+  (NOT X)     true when X is false
+
+Every operator takes exactly two operands (NOT takes one), and each one is wrapped in its own parentheses.
+Never chain three or more terms with the same operator. Group them two at a time:
+  WRONG:  (A OR B OR C)          WRONG:  A OR B OR C
+  RIGHT:  ((A OR B) OR C)
+  WRONG:  (A AND B AND C)
+  RIGHT:  ((A AND B) AND C)
+  RIGHT:  (((A AND B) OR (C AND D)) OR (E AND F))
+Use at most 5 operators and 5 concepts. Shorter is better.
+
+HOW TO WORK, step by step
+Step 1. Split the lines into FIRES (1) and SILENT (0).
+Step 2. Look at the FIRES lines. Which words show up in the premise of most of them? Which show up in the hypothesis of most of them? Write down the candidates.
+Step 3. Check each candidate against the SILENT lines. A good candidate appears in the FIRES lines and NOT in the SILENT lines. Drop or fix candidates that appear in many SILENT lines.
+Step 4. Try a single concept first. If it covers every FIRES line and no SILENT line, you are done.
+Step 5. If it misses some FIRES lines, join another concept with OR. If it wrongly covers some SILENT lines, narrow it with AND, or exclude with (X AND (NOT Y)).
+Step 6. Test the formula on every line, one by one: write true/false for each, and compare with the 1/0 column. Fix any mismatch and test again.
+Step 7. Check the formula: every word is copied from the input, lowercase, each concept has pre:tok: or hyp:tok:, parentheses balance, and the limits in OPERATORS hold. Then count the operands inside every pair of parentheses: each AND/OR must have exactly two. If any parentheses hold three or more terms, regroup them two at a time.
+
+WORKED EXAMPLE
+1 | a red car is parked | a car is outside
+1 | a boy has a red ball | a boy has a toy
+0 | a blue car is parked | a car is outside
+0 | a girl rides a bike | a girl is outdoors
+
+Step 1. FIRES: lines 1, 2. SILENT: lines 3, 4.
+Step 2. Premise words in both FIRES lines: "a", "red". Hypothesis words in both: "a".
+Step 3. "a" is also in every SILENT line, so it is useless. "red" is in no SILENT line.
+Step 4. pre:tok:red is true on lines 1 and 2, false on lines 3 and 4. It matches.
+Step 6. line1 true=1, line2 true=1, line3 false=0, line4 false=0. All match.
+FORMULA: pre:tok:red
+
+OUTPUT
+Reason through the steps first if you need to. Then give the final formula alone on the last line, as:
+FORMULA: <formula>
+"""
+
+messages = [
+    {"role": "system", "content": hand_holding},
+    {"role": "user", "content": all_together},
+]
+text = tokenizer.apply_chat_template(
+    messages, tokenize=False, add_generation_prompt=True, enable_thinking=False
+)
+inputs = tokenizer(text, return_tensors="pt").to(model.device)
+
+with torch.no_grad():
+    out = model.generate(**inputs, max_new_tokens=7168, do_sample=False)
+
+output = tokenizer.decode(out[0][inputs.input_ids.shape[1]:], skip_special_tokens=True)
+print(output)
+print(f"peak GPU memory: {torch.cuda.max_memory_allocated() / 1e9:.1f} GB")
